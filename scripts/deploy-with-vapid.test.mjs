@@ -129,6 +129,35 @@ test("first auto deployment creates a private random key and later updates prese
   );
 });
 
+test("Worker 缺少 CONFIG_ENCRYPTION_KEY 且 D1 沒有加密資料時補上 auto", async (t) => {
+  t.mock.method(console, "log", () => {});
+  const missingBoth = deploymentRunner({ initialSecrets: vapidSecrets });
+  assert.equal(await deploy([], missingBoth.options), 0);
+  const key = missingBoth.runtimeSecrets.GENERATED_CONFIG_ENCRYPTION_KEY;
+  assert.match(key, /^[0-9a-f]{64}$/);
+  assert.deepEqual(missingBoth.uploads[0].secrets, {
+    GENERATED_CONFIG_ENCRYPTION_KEY: key,
+    CONFIG_ENCRYPTION_KEY: "auto",
+  });
+  assert.equal(await deploy([], missingBoth.options), 0);
+  assert.deepEqual(missingBoth.uploads[1].secrets, {});
+
+  const missingPrimary = deploymentRunner({
+    initialSecrets: {
+      GENERATED_CONFIG_ENCRYPTION_KEY: "synthetic-generated-key",
+      ...vapidSecrets,
+    },
+  });
+  assert.equal(await deploy([], missingPrimary.options), 0);
+  assert.deepEqual(missingPrimary.uploads[0].secrets, {
+    CONFIG_ENCRYPTION_KEY: "auto",
+  });
+  assert.equal(
+    missingPrimary.runtimeSecrets.GENERATED_CONFIG_ENCRYPTION_KEY,
+    "synthetic-generated-key",
+  );
+});
+
 test("initialization preserves manual and auto secrets supplied as JSON or dotenv", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "encryption-secret-test-"));
   try {
@@ -253,6 +282,19 @@ test("existing encrypted D1 data blocks key replacement while legacy manual upda
           /Refusing to generate a replacement/,
         );
         assert.equal(missingPrimary.uploads.length, 0);
+
+        const missingPrimaryWithGeneratedKey = deploymentRunner({
+          ...options,
+          initialSecrets: {
+            GENERATED_CONFIG_ENCRYPTION_KEY: "synthetic-generated-key",
+            ...vapidSecrets,
+          },
+        });
+        await assert.rejects(
+          deploy([], missingPrimaryWithGeneratedKey.options),
+          /CONFIG_ENCRYPTION_KEY is missing/,
+        );
+        assert.equal(missingPrimaryWithGeneratedKey.uploads.length, 0);
       });
     }
     db.exec(
@@ -421,8 +463,11 @@ test("新站避開既有資源，失敗重試與舊站更新都用同一組 bind
   ]);
   const queues = new Set(["taiwan-fin-hub-sync", `${occupied}-sync`]);
   let tags = ["unrelated"];
-  let deployments = [];
-  let activeBindings = [];
+  // Deploy to Cloudflare 先部署沒有 D1 與 Queue 的按鈕範本。
+  let deployments = [{ versions: [{ version_id: "active", percentage: 100 }] }];
+  const templateBindings = [{ name: "AI", type: "ai" }];
+  let activeBindings = templateBindings;
+  let secretNames = ["CONFIG_ENCRYPTION_KEY"];
   let writes = 0;
   const events = [];
   const options = {
@@ -457,6 +502,8 @@ test("新站避開既有資源，失敗重試與舊站更新都用同一組 bind
       } else if (pathname.endsWith("/second-site/settings")) {
         // The latest upload has no stateful bindings.
         result = { bindings: [] };
+      } else if (pathname.endsWith("/second-site/secrets")) {
+        result = secretNames.map((name) => ({ name, type: "secret_text" }));
       } else if (pathname.endsWith("/second-site/script-settings")) {
         assert.equal(options.method, "PATCH");
         tags = body.tags;
@@ -490,6 +537,7 @@ test("新站避開既有資源，失敗重試與舊站更新都用同一組 bind
           stdout: JSON.stringify(
             [
               ...Object.keys(vapidSecrets),
+              "CONFIG_ENCRYPTION_KEY",
               "GENERATED_CONFIG_ENCRYPTION_KEY",
             ].map((name) => ({ name })),
           ),
@@ -511,6 +559,7 @@ test("新站避開既有資源，失敗重試與舊站更新都用同一組 bind
   assert.equal(await deploy(["--migrate"], options), 0);
   assert.deepEqual(tags, ["unrelated", reserved]);
   deployments = [{ versions: [{ version_id: "active", percentage: 100 }] }];
+  secretNames = [...secretNames, ...Object.keys(vapidSecrets)];
   const installWrites = writes;
   activeBindings = [
     { name: "DB", type: "d1", id: "legacy-db" },
@@ -541,6 +590,13 @@ test("新站避開既有資源，失敗重試與舊站更新都用同一組 bind
     deploy(["--migrate"], options),
     /missing a required live binding/,
   );
+  // 已安裝過的站台即使正式版本沒有 D1 與 Queue，也不得改用新資源。
+  deployments[0].versions = [{ version_id: "active", percentage: 100 }];
+  activeBindings = templateBindings;
+  await assert.rejects(
+    deploy(["--migrate"], options),
+    /missing a required live binding/,
+  );
   assert.equal(writes, installWrites);
   assert.equal(events.length, completedEvents);
   assert.equal(databases.size, 3);
@@ -552,6 +608,7 @@ test("本機部署與單獨 migration 依指定 Worker 的正式版本選擇資�
   const runner = deploymentRunner({
     initialSecrets: {
       ...vapidSecrets,
+      CONFIG_ENCRYPTION_KEY: "auto",
       GENERATED_CONFIG_ENCRYPTION_KEY: "example",
     },
   });

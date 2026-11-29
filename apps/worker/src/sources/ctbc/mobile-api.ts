@@ -20,10 +20,10 @@ import { isNoCreditCardMessage } from "../credit-card-status";
 const CTBC_IMP_ORIGIN = "https://eb.ctbcbank.com/IMP";
 const CTBC_APPLICATION = "EBMW_Adapter";
 const CTBC_RESOURCE_ENDPOINT = `${CTBC_IMP_ORIGIN}/api/adapters/${CTBC_APPLICATION}/resource/ebmwResource`;
-// Google Play Taiwan latest version, verified on 2026-11-02.
-const CTBC_APP_VERSION = "5.2.28";
-// UtilsService.getWebVersion() in the public Android 5.2.28 package.
-const CTBC_WEB_VERSION = "(1020)";
+// Google Play Taiwan latest version, verified on 2026-11-28.
+const CTBC_APP_VERSION = "5.2.30";
+// UtilsService.getWebVersion() in the public Android 5.2.30 package.
+const CTBC_WEB_VERSION = "(1117)";
 const CTBC_USER_AGENT =
   "Mozilla/5.0 (Linux; Android 15; Pixel 8 Build/AP3A.241005.015; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/130.0.6723.58 Mobile Safari/537.36";
 // MobileFirst client-credential value shipped in the public Android package.
@@ -245,7 +245,7 @@ export function createCtbcConnector(
       config: CtbcConfig,
       _cursor?: string,
       overrides: CtbcSyncOverrides = {},
-    ): Promise<SyncResult<never>> {
+    ): Promise<SyncResult<never> & { passwordChangeRecommended: boolean }> {
       return withSession(config, overrides, async (session) => {
         reportSyncProgress("fetching");
 
@@ -333,6 +333,7 @@ export function createCtbcConnector(
           records: [],
           ...parsed,
           cursor: JSON.stringify({ syncedAt: new Date().toISOString() }),
+          passwordChangeRecommended: session.passwordChangeRecommended,
         };
       });
     },
@@ -352,6 +353,7 @@ class CtbcMobileSession {
   private loginConfirmationType: "initial" | "duplicate" = "initial";
   // Login rsData.haveCC: "1" holds a credit card, "0" holds none, "" unknown.
   private loginHaveCC = "";
+  private loginPasswordChangeReminder = false;
 
   constructor(
     private readonly fetcher: CtbcFetch,
@@ -369,6 +371,10 @@ class CtbcMobileSession {
 
   get haveCC() {
     return this.loginHaveCC;
+  }
+
+  get passwordChangeRecommended() {
+    return this.loginPasswordChangeReminder;
   }
 
   async bootstrap() {
@@ -472,6 +478,14 @@ class CtbcMobileSession {
     }
 
     const data = responseData(response);
+    if (data.forcePwdChange != null || data.remindPwdChange != null) {
+      console.log(
+        JSON.stringify({
+          event: "ctbc_login_password_change",
+          ...passwordChangeFlags(data),
+        }),
+      );
+    }
     if (data.forcePwdChange != null) {
       // The bank has authenticated this session but requires a password change
       // before using it. Stop account queries and close it in finally.
@@ -520,6 +534,8 @@ class CtbcMobileSession {
     }
     this.loggedIn = true;
     this.loginHaveCC = stringValue(data.haveCC);
+    // Like the official App, only "Y" shows the skippable change reminder.
+    this.loginPasswordChangeReminder = data.remindPwdChange === "Y";
     await this.options.onPendingSession?.(undefined);
   }
 
@@ -867,6 +883,7 @@ class CtbcMobileSession {
           containsVerificationFlag(data, /twostage/i),
         verificationRequired: isVerificationResponse(response),
       },
+      passwordChange: passwordChangeFlags(data),
     };
   }
 }
@@ -1175,6 +1192,21 @@ function hasContactVerification(data: JsonRecord) {
   // OT044 interrupts login for EMAIL_VERIFY (11) and MOBILE_VERIFY (21).
   const verification = recordValue(data.verifyData).verify;
   return verification === "11" || verification === "21";
+}
+
+// The official App routes on short codes such as "Y" and "S". Log only such
+// codes; any other value is reduced to its type so bank text never reaches logs.
+function passwordChangeFlags(data: JsonRecord) {
+  const code = (value: unknown) => {
+    if (value == null) return null;
+    return typeof value === "string" && /^[A-Za-z0-9]{0,2}$/.test(value)
+      ? value
+      : typeof value;
+  };
+  return {
+    forcePwdChange: code(data.forcePwdChange),
+    remindPwdChange: code(data.remindPwdChange),
+  };
 }
 
 function verificationExpiresAt(data: JsonRecord) {

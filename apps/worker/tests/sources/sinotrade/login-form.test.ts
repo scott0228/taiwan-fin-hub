@@ -398,6 +398,41 @@ describe("證券原生欄位與驗證授權", () => {
     ).toMatchObject({ step: "certificate", actions: ["confirm_certificate"] });
   });
 
+  it("官方只提供手機收取 OTP 時仍可送出，不因 Email 選項停用而卡住", () => {
+    const phoneOnly = describeSinotradeLoginForm({
+      ...channelForm,
+      inputs: [radio(0, "手機")],
+      buttons: [{ index: 0, label: "取得驗證碼" }],
+    });
+    expect(phoneOnly.challenge).toMatchObject({
+      step: "otp",
+      fields: [
+        {
+          key: "otpChannel",
+          action: "request_otp",
+          type: "choice",
+          options: [{ value: "0", label: "手機" }],
+        },
+      ],
+      actions: ["request_otp"],
+    });
+    expect(phoneOnly.buttons.request_otp).toEqual({
+      index: 0,
+      label: "取得驗證碼",
+    });
+    // 單一選項仍必須是完整的收取方式名稱；其他單選題（含「手機號碼變更」）
+    // 不能誤判。
+    for (const label of ["其他", "手機號碼變更"]) {
+      expect(
+        describeSinotradeLoginForm({
+          ...channelForm,
+          inputs: [radio(0, label)],
+          buttons: [{ index: 0, label: "取得驗證碼" }],
+        }).challenge.step,
+      ).toBe("blocked");
+    }
+  });
+
   it("日期格式不明、未知欄位、含糊按鈕或 reCAPTCHA 時不猜測、不提供提交動作", () => {
     const forms: SinotradeLoginForm[] = [
       {
@@ -893,6 +928,36 @@ describe("證券原生欄位與驗證授權", () => {
       const rejected = expect(submitting).rejects.toThrow(/沒有回應/);
       await vi.advanceTimersByTimeAsync(10_000);
       await rejected;
+
+      // 帳號輸入元素操作卡住且 dispose 失敗時，也在 15 秒內停止並回報無回應。
+      const hangingInput = {
+        click: vi.fn(() => new Promise(() => undefined)),
+        press: vi.fn(),
+        type: vi.fn(),
+        dispose: vi.fn().mockRejectedValue(new Error("Target closed")),
+      };
+      const credFrame = {
+        url: () => LOGIN_URL,
+        waitForSelector: vi.fn().mockResolvedValue(undefined),
+        $: vi.fn().mockResolvedValue(hangingInput),
+        click: vi.fn(),
+      } as unknown as Frame;
+      const credBrowser = {
+        pages: vi.fn().mockResolvedValue([
+          {
+            url: () => LOGIN_URL,
+            target: () => ({ opener: () => null }),
+            mainFrame: () => credFrame,
+          },
+        ]),
+      } as unknown as Browser;
+      const signingIn = submitSinotradeCredentials(credBrowser, "newweb", {
+        userId: "A000000000",
+        password: "fixture-password",
+      });
+      const credRejected = expect(signingIn).rejects.toThrow(/沒有回應/);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await credRejected;
     } finally {
       vi.useRealTimers();
     }

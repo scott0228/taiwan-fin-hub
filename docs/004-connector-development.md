@@ -70,7 +70,7 @@ Catalog 的 `bankCode` 是直接存款銀行代碼的唯一來源：前端資產
 2. `<ConnectorId>Config` inferred type。
 3. `parse<ConnectorId>Config`。
 4. `connectorConfigSchemas` registry entry。
-5. `connectorSessionDescriptors` registry entry：依解密後的設定回報 `sessionAvailable`、`verificationPending`、`verificationChannel` 與 `verificationExpiresAt`，不回傳任何 secret。不保存 session 的來源使用 `noSession`，只看 Browser session cookie 的來源使用 `browserCookieSession`；其他判斷放在來源 `protocol.ts` 的 `describe<ConnectorId>Session`。
+5. `connectorSessionDescriptors` registry entry：依解密後的設定回報 `sessionAvailable`、`verificationPending`、`verificationChannel` 與 `verificationExpiresAt`，不回傳任何 secret；保存銀行換密碼提醒的來源另回報 `passwordChangeRecommended`（目前只有中信）。不保存 session 的來源使用 `noSession`，只看 Browser session cookie 的來源使用 `browserCookieSession`；其他判斷放在來源 `protocol.ts` 的 `describe<ConnectorId>Session`。
 
 Schema 需要涵蓋同步期間會持久化的 secret state，否則 Zod parse 會將欄位移除。使用者可不填、但正式同步必要的 credential 可以在 schema 宣告 optional，再由 sync use case 回傳明確的 `NeedsUserActionError`。
 
@@ -108,7 +108,7 @@ Schema 需要涵蓋同步期間會持久化的 secret state，否則 Zod parse �
 - 多張卡共用一個信用卡帳戶時，以 `BankTransaction.cardLast4` 標示實際刷卡的末四碼；只有能唯一對應到具名卡片時才填 `cardName`，無法確定就留空，不猜測。兩者只供顯示（交易帳戶名稱顯示為「卡名 · 末四碼」，缺卡名時為「帳戶名稱 · 末四碼」），不得納入 `sourceId`、配對或負債計算，也不改變帳戶與帳單的拆分方式。
   - 共用帳戶名稱不得使用其中一張卡的卡名或末四碼。
   - 目前中信、台新、永豐填卡名與末四碼：中信對照 `cardDataList`；台新取 `cardname`／`order` 去除遮蔽卡號後的文字，同一末四碼出現不同名稱時不填，已入帳沿用同卡名稱；永豐取每筆交易自帶的 `CardName`／`CARDNAME`，但帳單繳款（`自扣`／`繳款`）可能掛在任一張卡下，兩個欄位都不填。
-  - 兆豐、華南、富邦、遠東商銀只填末四碼；繳款等不帶卡號的列留空。
+  - 兆豐、華南、富邦、遠東商銀、彰化銀行只填末四碼；繳款等不帶卡號的列留空。
   - 第一銀行、玉山以卡片帳戶區分，不需這兩個欄位；國泰、新光的交易資料沒有卡號，未填。
 - 支出與負債為負，退款與入帳為正。
 - `raw` 只能保留遮罩或白名單資料，主要功能不得依賴 raw shape。
@@ -146,7 +146,7 @@ Schema 需要涵蓋同步期間會持久化的 secret state，否則 Zod parse �
 可對應的筆數。缺卡片、消費日、幣別或有效非零金額不做基本配對；不以入帳日補消費日。
 既有關係及已占用的目標不重新分配，來源消失不表示取消，未配對資料持續保存及顯示。
 中信先使用可靠授權碼，明確不同的授權碼禁止基本配對；永豐精確配對後保留外幣／調整金額策略。
-國泰目前只有帳單消費明細，新光只有信用卡摘要／帳單，沒有待入帳消費 feed，因此不新增配對入口。
+國泰、彰化銀行目前只有帳單消費明細，新光只有信用卡摘要／帳單，沒有待入帳消費 feed，因此不新增配對入口。
 
 `card-authorization-write.ts` 共用配對、補可靠時刻與分類／計算偏好／發票移轉，與金融資料
 promotion 放在同一 D1 batch，沿用來源的 lock 與設定版本 guard。正式交易的既有決定優先，
@@ -230,6 +230,7 @@ npm run build
 - **登入**：新版網銀走 `/esb/`，欄位為 `input[name="id"]`、`input[name="userName"]`、`input[name="pxssword"]`。重複登入代碼 `9005` 時再送一次「確定登入」。
 - **資料端點**：信用卡即時消費與近一年明細來自 `iesc.esunbank.com` 的 `realTime/getDetailResult` 與 `creditLastYear/getFilterResult`；存款明細須先呼叫任務 `home/init` 再查詢。
 - **沒有信用卡或存款帳戶**：先呼叫 IESC `common/isCardholder`，只有成功回傳 `rtnCode: "S"` 且 `credit: false` 才略過全部信用卡請求，其他回應照常查詢。外幣存款查詢回 `S001` 且說明為「查無外幣帳號，或您尚未開立外幣帳戶」時視為沒有外幣帳戶，臺幣的對應說明同理；`S001` 也用於其他提示頁，說明不符該幣別時仍使同步失敗。
+- **帳單月份尚未結帳**：`cardBill/getLastBillYearMonth` 可能回傳尚未結帳的月份，查詢該月 `creditBill/getSummaryResult` 會回 `status: "CARD-2026"`（本月尚未結帳），此時改查前一期，帳單月份也記為前一期。IESC 的業務錯誤沒有 `body`，錯誤訊息會附上回應的 `status` 與 `msg`。
 - **頁面就緒**：刷卡明細頁要同時有 IESC `accessToken`，以及「未入帳」選單或「尚未持有本行信用卡」提示，才開始查詢，避免在頁面初始化輪替 token 時送出額外請求。
 - **繳款狀態**：`getCardOverview` 的 `creditCardFeePaid` 為 `true` 時本期帳單標為已繳，否則維持未知。已繳的正額帳單不再計入負債，仍保留未出帳消費與負額帳單的溢繳；帳單保留原應繳金額。
 - **交易識別**：即時授權與之後的入帳沿用消費日期、商店、金額與卡片組成 `sourceId`，授權時間只補在 `authorizedAt`。`raw.esunFeed` 標記來源為 `realtime` 或 `history`；同名的即時紀錄併入明細並補上時間。
@@ -399,17 +400,18 @@ Richart 帳戶是否出現在同一份存款清單、人工驗證流程與部署
 
 #### App 版本與登入
 
-- **版本**：`appVer` 須與 Google Play 台灣版公開的 Android 套件版本一致（目前 `5.2.28`），`webVer` 使用 `UtilsService.getWebVersion()` 的回傳值（目前 `(1020)`），不以商店更新日期推測。版本落後時，「我的貸款」等功能會回 `SVC` `0131` 要求更新。
+- **版本**：`appVer` 須與 Google Play 台灣版公開的 Android 套件版本一致（目前 `5.2.30`），`webVer` 使用 `UtilsService.getWebVersion()` 的回傳值（目前 `(1117)`），不以商店更新日期推測。版本落後時，登入或「我的貸款」等功能會回 `SVC` `0131` 要求更新。
 - **登入參數**：`/twrbm-general/ot001/010` 的 `rqData` 須另帶 `version`（同 `appVer`）、`twoStageVerify: true`、`userAgent` 與 `checkDeviceShare: "Y"`；envelope 的 `appVer` 不能代替 `version`。`userAgent` 與 HTTP `User-Agent` 使用與連接器裝置資訊一致的 Android WebView 值。
-- **裝置識別**：首次同步在任何銀行請求前產生 `deviceCode` UUID，首次握手後保存銀行發出的 `deviceSeed`，兩者都以設定版本 CAS 寫入 `encrypted_config`；之後所有請求沿用，不以新握手的 seed 覆蓋。初始化、登入或驗證失敗也保留；修改密碼只清除 `pendingSession`，修改身分證字號或使用者代號才清除兩者。銀行把未綁定設備的行銀視為陌生裝置，App 核准只完成當次登入；連接器沒有做設備綁定或網銀信任登記，行銀握手也回傳空 seed，因此目前每次同步都需要核准。
+- **裝置識別**：首次同步在任何銀行請求前產生 `deviceCode` UUID，首次握手後保存銀行發出的 `deviceSeed`，兩者都以設定版本 CAS 寫入 `encrypted_config`；之後所有請求沿用，不以新握手的 seed 覆蓋。初始化、登入或驗證失敗也保留；修改密碼只清除 `pendingSession` 與 `passwordChangeRecommended`，修改身分證字號或使用者代號才另外清除 `deviceCode`、`deviceSeed`。銀行把未綁定設備的行銀視為陌生裝置，App 核准只完成當次登入；連接器沒有做設備綁定或網銀信任登記，行銀握手也回傳空 seed，因此目前每次同步都需要核准。
 - **兩階段驗證**：回應含 `isTwoStageLogin: true` 時，把這次登入的 OAuth／驗證 token、seed、clientNo、原始加密登入資料、驗證方式與期限存入 `encrypted_config.pendingSession`，期限依 `twoStageCountDownSec`，最多五分鐘。不保存 OTP、Email、Email 驗證識別或完整回應，也不放入 `sync_cursor`、公開設定、錯誤或日誌。設定 API 只提供驗證中狀態、App／Email 方式與到期時間。
 - 手動同步接續同一次登入，不重新 bootstrap 或產生加密 PIN：
   - **App**：使用者在已綁定 App 核准後，按「我已確認，繼續同步」才呼叫 `/ot001/002`；`keepListen: true` 保留等待，`keepListen: false` 且 `twoStageVerifySuccess: true` 才接續，沒有背景輪詢。
   - **Email**：使用者按「改用 Email 驗證」才呼叫 `/ot001/003`（`genType: "2"`），回應的 Email 與驗證識別都非空才切換，同一 challenge 不重送寄信；四位數 OTP 送至 `/ot001/004` 的 `twoStageVerifyEmailAuthCode`，銀行明確回覆成功才接續。
   - 成功後以原始加密登入資料向 `/ot001/010` 傳入 `loginType: "TWO_STAGE_VERIFY"`。過期、拒絕或失敗時清除暫存，由使用者重新開始；成功登入後清除，查詢結束仍登出，不跨次重用。
-- **需要官方 App 處理**：`verifyData.verify` 為 `11` 或 `21`（聯絡方式驗證），或有 `verifySharedDeviceTimestamp`、`deviceBindBlackListCheckTimestamp` 時，停止並提示使用官方 App；後兩者的確認可能解除其他裝置綁定，不自動送出。`forcePwdChange` 非 null 時停止，提示至官方 App 變更密碼並更新設定。沒有這些訊號時才送出重複登入時間戳確認，驗證後的確認沿用 `TWO_STAGE_VERIFY` 與同一工作階段。上述狀態都標記 `needs_user_action`，暫停排程直到手動同步成功。
+- **需要官方 App 處理**：`verifyData.verify` 為 `11` 或 `21`（聯絡方式驗證），或有 `verifySharedDeviceTimestamp`、`deviceBindBlackListCheckTimestamp` 時，停止並提示使用官方 App；後兩者的確認可能解除其他裝置綁定，不自動送出。`forcePwdChange` 非 null 時停止，提示至官方 App 變更密碼並更新設定；官方 App 對 `Y`、`S` 開啟強制密碼變更頁，其他值開啟使用者代號／密碼變更頁，兩者返回都會強制登出。沒有這些訊號時才送出重複登入時間戳確認，驗證後的確認沿用 `TWO_STAGE_VERIFY` 與同一工作階段。上述狀態都標記 `needs_user_action`，暫停排程直到手動同步成功。
+- **換密碼提醒**：官方 App 只在登入回應的 `remindPwdChange` 為 `Y` 時顯示可略過的定期換密碼提醒（立即變更、下次登入再進行變更、不變更）。連接器照常查帳，在同步寫入 cursor 時一併把 `passwordChangeRecommended` 存入 `encrypted_config`，設定頁據此提醒使用者到官方 App 變更。下一次成功同步沒有提醒，或使用者更新任一帳密欄位時清除。
 - **連線**：正式環境與遠端開發由 Worker 直接連線 `https://eb.ctbcbank.com/IMP/`，本機 `npm run dev` 使用 loopback Node TLS relay。銀行以是否為已綁定裝置判斷兩階段驗證，與連線機房無關，因此不經 Durable Object 代發。免費 Cloudflare 無法保證固定的台灣出口 IP。
-- **診斷**：`ctbc_mobile_resource_failed` 與 `ctbc_login_verification_required` 只記錄銀行 HTTP 狀態、登入請求次數、版本欄位、回應碼型別、描述分類與固定的驗證旗標，不記錄帳密、帳號、cookie、token、OTP、原始 HTML 或確認時間戳。`SVC/0131` 與更新提示的分類只描述回應訊號，不代表已確認根因。
+- **診斷**：`ctbc_mobile_resource_failed` 與 `ctbc_login_verification_required` 只記錄銀行 HTTP 狀態、登入請求次數、版本欄位、回應碼型別、描述分類、固定的驗證旗標與 `passwordChange`，不記錄帳密、帳號、cookie、token、OTP、原始 HTML 或確認時間戳。登入回應帶有 `forcePwdChange` 或 `remindPwdChange` 時另記 `ctbc_login_password_change`。兩處的換密碼欄位都只保留兩個字元以內的英數代碼，其他值只記型別，缺少時為 null。`SVC/0131` 與更新提示的分類只描述回應訊號，不代表已確認根因。
 - 寫入在同一個 promotion batch 核對登入時的設定版本；期間帳密已更新時，回滾金融資料、授權合併與 cursor。
 
 #### 授權與入帳合併
@@ -587,7 +589,7 @@ Email 驗證與部署環境的同步尚未驗證。網銀的「信任此瀏覽�
 
 ### 彰化銀行
 
-目前只同步台幣與外幣活存，信用卡（帳單 `CA01002`、未出帳明細）尚未接入。Fixture 與測試資料皆為合成值。
+目前同步台幣與外幣活存、一般貸款，以及信用卡的繳款資訊、額度與近三期帳單；額度貸款、未出帳明細與已刷卡未請款明細尚未接入。Fixture 與測試資料皆為合成值。
 
 #### 登入
 
@@ -600,7 +602,7 @@ Email 驗證與部署環境的同步尚未驗證。網銀的「信任此瀏覽�
 
 - 登入後所有資料都經 `POST /chbnib/rest`，body 為 `JSON.stringify({ url, method, taskID, data })`，在已登入的頁面內以 XMLHttpRequest 送出，讓頁面的反爬蟲腳本照常附加參數；一次一個、不可並行，因為伺服器會在回應時更新 session。不從 Worker 直接發 HTTP。
 - `DataCheckSum` 標頭為 `crc32(base64(utf8(body)))` 的十進位字串，由 Worker 計算（`protocol.ts` 的 `chbDataCheckSum`），使用標準 CRC-32（IEEE 802.3）與標準 Base64。
-- 回應為 `{ isSuccess, data, returnCode, returnMessage }`，只有 `S001` 視為成功；其餘以 `chb_api_error` 記錄，不記回覆內文。HTTP 401、403，或回覆代碼含 session、timeout、login、expire 時視為工作階段結束。
+- 回應為 `{ isSuccess, data, returnCode, returnMessage }`，只有 `S001` 視為成功；其餘以 `chb_api_error` 記錄，不記回覆內文。`E005` 且訊息含「查無資料」表示該查詢沒有資料列（實機：信用卡未出帳明細），不記 `chb_api_error`；貸款與信用卡的查詢視為沒有資料（清單已列出的單期帳單除外），存款查詢仍算失敗。其他代碼即使訊息相同也是失敗。HTTP 401、403，或回覆代碼含 session、timeout、login、expire 時視為工作階段結束。
 - 每個功能先呼叫 View（`GET`）再呼叫 Action（`POST`）：
 
 | 用途     | View／Action                        | taskID    | 備註                                                                                                                 |
@@ -609,6 +611,10 @@ Email 驗證與部署環境的同步尚未驗證。網銀的「信任此瀏覽�
 | 台幣明細 | `TW01002/tw01002_1_View`／`_Action` | `tw01002` | View 帶 `accountData: "none"`（空物件會回 `E000`）；每個帳號各查一次；`inqType: "2"`、`range: "0"`（指定區間）       |
 | 外幣餘額 | `FC01001/fc01001_1_View`／`_Action` | `fc01001` | 有「全部」選項時一次查，否則逐項查詢並合併（log `chb_fc_balance_mode`）                                              |
 | 外幣明細 | `FC01002/fc01002_1_View`／`_Action` | `fc01002` | 每個帳號與幣別各查一次；選單 value 為 `<帳號>$$$<幣別>`                                                              |
+| 貸款     | `LO01001/lo01001_1_View`            | `lo01001` | 只呼叫 View，一次回傳全部一般貸款                                                                                    |
+| 信用卡   | `CA01021/ca01021_1_View`            | `ca01021` | 本期繳款查詢：結帳日、繳款截止日、剩餘應繳、未寄帳單金額、自動扣款帳號                                               |
+| 信用卡   | `CA01001/ca01001_1_View`            | `ca01001` | 額度及費率，只取 `creditLine`                                                                                        |
+| 信用卡   | `CA01002/ca01002_1_View`／`_Action` | `ca01002` | View 回 `list[]`（`stmtDate` 為 `YYYYMMDD`）；Action 帶 `{ data: <該列> }`，由新到舊查近三期                         |
 
 - **日期**：Action 的起迄日格式照 View 回應的迄日（台幣 `queryEndDate`、外幣 `endDate`）：3 位數年份為民國年，沿用相同分隔符；起日為迄日往前 3 個月。View 沒有可解析的迄日時該功能失敗，不猜格式。
 - **金額方向**：台幣明細的支出 `expenseBetr`、存入 `depositedBetr` 分欄，須恰有一欄有非零金額；`hcode == "1"` 為更正交易（保留於 `raw.adjustment`），方向與所在欄位相反。外幣明細的 `expense == 1` 為支出，其餘為存入。同步結束的 `chb_sync_result` 記錄「上一筆餘額＋本筆金額＝本筆餘額」不一致的筆數（`twBalanceMismatch`、`fcBalanceMismatch`），用來驗證方向判斷；回應 `totalCount` 大於解析筆數時累計 `truncationSuspected`。
@@ -618,9 +624,17 @@ Email 驗證與部署環境的同步尚未驗證。網銀的「信任此瀏覽�
 
 - 存款帳戶為 `bank:chb:<末四碼>:<完整帳號 SHA-256 前 16 碼>`，外幣再加 `:<幣別>`；銀行代碼 `009`，已加入直接存款來源。不保存完整帳號；快照依台灣日期每天一筆。
 - 交易 sourceId 為 `chb:deposit:tx:v1:<hash>:<序號>`，hash 由帳號、幣別、交易日、記帳日、交易時間、帶正負號金額（更正列取反轉前的方向，方向修正不改 sourceId）、交易後餘額與摘要組成。交易時間可解析時以 `+08:00` 保存為 `authorizedAt`，記帳日為 `postedDate`。
-- **部分失敗**：與台北富邦、遠東商銀相同，登入後單一查詢失敗只略過該項，連續三項失敗即停止，結束時記錄 `chb_sync_summary` 與 `chb_sync_result`。明細只寫入餘額回應中已出現的帳戶。
+- **貸款**：每筆輸出 `loan:chb:<帳號 SHA-256 前 16 碼>` 帳戶與每日快照；`key`（`<帳號>~~~<序號>~~~`）的序號不是 `00` 時一併納入雜湊。`actBal` 以負值保存；`fitIrt` 為百分點利率（超過 100 或格式不符不寫）；`startDate`／`endDate`、`total`（應繳本息）、`date`（繳款日）分別為開戶日／到期日、`loan_payment_amount`、`payment_due_date`。`accTypeName` 含信用、信貸或無擔保為 `personal`，含擔保、房或住宅為 `housing`（彰銀的房貸顯示為「擔保貸款」），其他為 `other`。帳號與序號重複、缺餘額或幣別不符的列拒絕並記錄。`E005` 查無資料，或 `generalLoanSuccess: false` 且訊息含「查無資料」，視為沒有貸款，不算失敗。只有 `generalLoanSuccess: true`、沒有錯誤訊息、`generalLoanData` 是陣列且每列都解析成功時，才停用這次沒出現的舊貸款（`inactive_at`，保留快照）；同步期間設定已變更時不停用；貸款再出現時恢復。額度貸款 `trancheLoanData[]` 只在 `chb_sync_result` 記錄筆數。
+- **信用卡**：各卡共用帳戶 `credit:chb:card`，交易以 `chNO` 數字的末四碼標示 `cardLast4`（繳款列 `****` 留空）。
+  - **無卡**：「查無資料」只表示該查詢沒有資料列，不能當成無卡。本期繳款顯示持卡（有結帳日，或剩餘應繳、未寄帳單金額不是 0）、額度大於 0，或至少一期帳單，才算持卡；三個 View 都查無資料時記 `chb_no_credit_card`，不算失敗。
+  - **帳單**：`chb:card:bill:<YYYY-MM>`（結帳日的月份），`totalCurrentBal`、`minRepay`、`dueDate` 為應繳總額、最低應繳、繳款截止日；同一回應的 `billAmt`、`postDate` 是最近一次繳款，`notYetBal` 是目前未繳總額，都不屬於該期。清單有讀不懂的結帳日時整個清單失敗；清單列出的帳單查無資料或回應的結帳日不符時，該期記為失敗。同月兩期（例如變更結帳日）時只查較新的一期，較舊的一期略過並記 `chb_card_bill_same_month`，以免它覆寫已存的帳單；仍查滿三個月。
+  - **是否已繳**：應繳 ≤ 0 為已繳。本期帳單看 `stmtBillAmt`（剩餘應繳）是否 ≤ 0。較早期別只用緊接下一個月的帳單：其 `begBal` 須等於該期應繳，且符合網銀算式 `begBal − pmtBal − adjustBal + prinBal = totalCurrentBal`，再看 `pmtBal + adjustBal` 是否足額；否則為未知。已繳金額限制在 0 到帳單金額之間。
+  - **交易**：只取帳單明細，一律 `posted`。ID 為 `chb:card:tx:v1:<消費日>:<入帳日>:<帶正負號金額>:<遮罩後摘要的雜湊>:<序號>`，缺入帳日時以結帳日代替；入帳日相同的列必在同一期帳單，分期每期各有自己的 ID，缺期或帳單視窗移動都不改變其他列的 ID；只差卡號的列依出現順序編號，銀行對調順序時會互換 ID。`billAmt` 正數為消費（存為負數），負數為繳款或退款；外幣原金額只放在 raw。未出帳明細有資料時的回應沒有實機樣本，無法確認出帳後能沿用同一個 ID，所以不寫成交易；未出帳金額含在負債裡。沒有授權可配對，不使用共用授權配對。
+  - **負債**：快照為 `-(stmtBillAmt + notSendBillBal)`；本期繳款沒有取得時不建立快照。剩餘應繳 ≤ 0 時快照不寫繳款截止日。額度查詢失敗或讀不懂時既有額度會被清空，下次成功時補回；讀不懂時記一筆失敗。
+- **自動扣繳帳戶**（信用卡 `autoDeductAccount`、貸款 `payActno`）：等於本次同步到的彰銀臺幣存款帳號時，寫入銀行代碼、末四碼與存款 sourceId；其他帳號只留末四碼；空字串為 `null`；不是字串、含遮罩或文字、或本次沒有取得臺幣存款帳戶時不寫，保留既有資料。
+- **部分失敗**：登入後單一查詢失敗只略過該項，連續三項失敗即停止，結束時記錄 `chb_sync_summary` 與 `chb_sync_result`。明細只寫入餘額回應中已出現的帳戶。存款查詢有失敗且沒有取得任何存款帳戶時，整次同步失敗。貸款與信用卡在存款之後查詢：存款餘額都沒取得時不查；用另一個連續失敗計數，開始 90 秒後不再送出新查詢；途中工作階段結束或瀏覽器斷線時記一筆失敗（`chb_extras_aborted`），保留已取得的存款與貸款（信用卡這次不寫入），不讓整次同步失敗。
 
-登入失敗訊息的分類與工作階段失效的回覆代碼尚未確認，程式中以 `TODO(chb-live)` 標示。
+登入失敗訊息的分類、工作階段失效的回覆代碼，以及沒有貸款、沒有信用卡、同帳號多筆撥款、同月兩期帳單時的回應尚未確認，程式中以 `TODO(chb-live)` 標示。
 
 ### 將來銀行
 
@@ -681,7 +695,7 @@ Email 驗證與部署環境的同步尚未驗證。網銀的「信任此瀏覽�
 
 - 官方 `service.sinotrade.com.tw` 的 API 防火牆會拒絕 Browser Run 預設的 `HeadlessChrome` User-Agent，因此改用同版本的一般 Chrome UA（只把 `HeadlessChrome/` 換成 `Chrome/`，並與 `sec-ch-ua` 一致）。UA 覆寫只對設定它的 CDP 連線有效，官方另開的憑證視窗也不會繼承，所以每次連上 Browser 都對現有頁面重新套用，並監聽之後開啟的頁面。
 - 未回覆的 JavaScript 對話框會凍結頁面，所以每次連上 Browser 都會回覆官方對話框：`alert`、`beforeunload` 按確定，`confirm`、`prompt` 一律取消。
-- 頁面導覽與等待官方回應各最多 30 秒，頁面內的 API 請求各最多 20 秒。同步取得 Browser 後整段最多 120 秒，逾時立即關閉 Browser 再回報失敗。
+- 頁面導覽與等待官方回應各最多 30 秒，頁面內的 API 請求各最多 20 秒，登入表單的單次元素操作最多 15 秒。同步取得 Browser 時 `keep_alive` 為 60 秒（與其他自動同步一致），整段上限 120 秒，逾時立即關閉 Browser 再回報失敗；同步期間瀏覽器頁面中斷或無回應時以一般同步失敗回報，不清除已保存的登入狀態。
 
 #### 首次連線
 
@@ -706,7 +720,8 @@ Email 驗證與部署環境的同步尚未驗證。網銀的「信任此瀏覽�
 - 每次同步每個平台最多自動登入一次，已重新登入過仍回應未登入時照原錯誤停止，不送第二次帳密。403、5xx 與格式錯誤不重送帳密。
 - 新理財網 API 回應官方暫停服務（HTTP 405、`errorType: "AccessError"`、訊息含「暫停服務」）時，以固定訊息回報並停止，不重新登入、不更新持倉，也不改變已保存的登入狀態。
 - 官方要求生日、OTP 或條款、拒絕登入、登入頁顯示暫停服務等錯誤，或重新登入後仍未登入時，回報 `SINOTRADE_CONNECTION_REQUIRED`，並把該平台存成 `authenticated: false`（保留帳密與憑證）。之後的同步在送出帳密前就停止，直到使用者重新連線，避免每天重送被拒絕的密碼而鎖住帳戶。
-- 每次自動登入記錄 `sinotrade_session_relogin`（平台、時機、停下的步驟與耗時），不記帳號、頁面文字或官方訊息。
+- 自動登入時官方頁面仍在切換或沒有回應、讀不到任何官方步驟，屬瀏覽器異常而非官方要求驗證，以一般同步失敗回報，不把平台存成 `authenticated: false`。
+- 每次自動登入記錄 `sinotrade_session_relogin`（平台、時機、停下的步驟與耗時），自動登入中斷與同步失敗分別記錄 `sinotrade_session_relogin_failed` 與 `sinotrade_sync_failed`（只記步驟、平台、階段、錯誤類別與耗時），不記帳號、頁面文字或官方訊息。
 
 #### 持倉
 
