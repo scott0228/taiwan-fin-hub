@@ -97,7 +97,7 @@ Schema 需要涵蓋同步期間會持久化的 secret state，否則 Zod parse �
 ## 正規化資料契約
 
 - Connector 回傳 `SyncResult`，資料必須符合 `@taiwan-fin-hub/shared`。
-- `Connector` 與 `SyncResult` 定義於 Worker 的 `src/sources/types.ts`；其中的金融資料使用同目錄 `financial-types.ts` 的正規化型別，與 `shared/api/bank.ts` 的銀行 API response 契約分開。
+- `SyncResult` 定義於 Worker 的 `src/sources/types.ts`；其中的金融資料使用同目錄 `financial-types.ts` 的正規化型別，與 `shared/api/bank.ts` 的銀行 API response 契約分開。
 - `sourceId` 必須在重複同步間穩定。一般交易不得使用本次同步時間產生 ID。
 - `BankBalanceSnapshot.accountId`、`BankTransaction.accountId` 與 `CreditCardBill.accountId` 必須等於對應 `BankAccount.sourceId`。
 - 日期使用 ISO 8601；帳單期間使用 `YYYY-MM`；幣別使用大寫代碼。
@@ -744,7 +744,7 @@ Email 驗證與部署環境的同步尚未驗證。網銀的「信任此瀏覽�
 
 #### 持倉
 
-- **新理財網**：一般台股以 `Equity/UnRealPrtlos` 取得成本與來源未實現損益（`ttype` 必須是 `A`，空字串會被官方拒絕），驗證 `success = True` 並排除合計列；一般美股檢查 Divo 外層與來源成功旗標。
+- **新理財網**：一般台股以 `Equity/UnRealPrtlos` 取得成本與來源未實現損益（`ttype` 必須是 `A`，空字串會被官方拒絕），驗證 `success = True` 並排除合計列；帳戶沒有任何台股持倉（例如股票已搬到同券商另一個分公司）時官方回 `result: { msg: "查無資料" }` 而沒有 `unreal_sums`，只有 `result` 僅含 `msg` 且內容完全為「查無資料」才視為空持倉，其他缺 `unreal_sums` 的回應仍是格式錯誤；一般美股檢查 Divo 外層與來源成功旗標。
 - **豐存股**：以登出連結 `/Login/Logout` 判斷已登入。監聽總覽頁自己發出的 `GetOverviewData`（讀不到內容的回應略過），以 `ActsData` 的 `AccType`（`S` 台股、`H` 美股）、`Broker` 與 `Act` 對應新理財網帳戶，再以總覽頁 `#form1` 的 CSRF token POST `/Account/Asset`，解析內嵌的 `assetDatas` JSON。台股只接受現股（`AssetType` 為 `0`）。庫存 POST 使用固定網址並拒絕轉址，依官方帳戶類別選市場，不依代號猜測。
 - **兩平台核對**：豐存台股與一般台股是同帳戶的兩個觀測來源，不相加。同代號且數量相同時採用一般庫存的成本與損益；數量、市場、幣別或美股成本不一致時整次失敗並保留上次快照。只處理現股，融資、融券、未知分類或 `NeedReCalculate` 為 true 時失敗。
 - **快照**：每次成功同步原子替換本來源當天的快照，並為每個帳戶與市場的 stock、etf 建立 `empty:*` 零值 marker，避免全部賣出後退回舊庫存。所有查詢、解析與核對都成功後才 promotion，設定版本 guard 與刪除、寫入在同一個 D1 batch。原幣金額與碎股保留小數，`raw` 不存完整帳號或原始回應。
